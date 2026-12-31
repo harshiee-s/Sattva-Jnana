@@ -432,7 +432,7 @@
   .footer-bottom a, #cookieSettingsBtn{color:#4a5568;}
   .footer-bottom a:hover, #cookieSettingsBtn:hover{color:var(--gold);}
 
-  /* ================= STEP-BY-STEP DEMO FORM (demo-form.js) ================= */
+  /* ================= STEP-BY-STEP DEMO FORM ================= */
   html{overflow-anchor:none;} .dw [hidden]{display:none !important;}
   .dw button{font-family:var(--sans);} .dw :focus-visible{outline:3px solid var(--gold-warm); outline-offset:3px;}
   .dw-shelf{display:flex; align-items:flex-end; gap:5px; height:70px; padding:0 10px 8px; border-bottom:6px solid var(--navy); border-radius:0 0 3px 3px; padding-bottom:0;}
@@ -533,7 +533,7 @@
       <h3>Book Your Free Demo</h3>
       <p class="sub-note">A few short steps, about one minute. Our team will call you within 24 hours to confirm a time.</p>
 
-      <!-- The questions are made by demo-form.js, one step at a time. -->
+      <!-- The questions are made by the script at the end of this page, one step at a time. -->
       <form id="demoForm" class="dw" novalidate>
         <div class="dw-shelf" id="dwShelf" role="group" aria-label="Your answers. Press a finished book to change it."></div>
         <div class="dw-top"><span id="dwWhere" role="status"></span><b id="dwPct"></b></div>
@@ -729,9 +729,8 @@
 <!-- ============================================================
      DEMO BOOKING FORM — FIREBASE SUBMIT HANDLER
      -------------------------------------------------------------
-     Config and submit logic now live in separate files, in the
-     same folder as this page, instead of being inlined here:
-       - demo-form.js        (the steps, and sending)
+     The steps and the sending are in the last script of this page.
+     demo-form.js and firebase-config.js are not used any more.
      ============================================================ -->
 <!-- ============================================================
      COOKIE CONSENT (DPDP Act, 2023 — India)
@@ -743,6 +742,286 @@
      ============================================================ -->
 <script src="cookie-consent.js"></script>
 
-<script type="module" src="demo-form.js?v=3"></script>
+<script type="module">
+// ============================================================
+// BOOK A FREE DEMO — one question at a time, then sent to the
+// Sattva Jnana portal
+// -------------------------------------------------------------
+// Each request goes into "webLeads" in the portal's Firebase
+// project (harshiee-s). Visitors can only add one: they cannot
+// read, change or delete anything. The portal then gives it a
+// lead number and shows it under Leads.
+//
+// The settings in send() are not secret. The Firestore rules are
+// what protect the data. The rules allow exactly the fields made
+// in lead(), with the same longest lengths.
+// ============================================================
+const $ = id => document.getElementById(id);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === 'html' ? e.innerHTML = v : k in e && k !== 'style' ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kids.filter(x => x != null && x !== false));
+  return e;
+};
+const digits = v => v.replace(/\D/g, ''), cap = s => s[0].toUpperCase() + s.slice(1);
+const named = v => v.trim().replace(/\s+/g, ' ').split(' ').map(x => x && cap(x)).join(' ');
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const inDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+
+const SUBJECTS = {
+  low: ['Maths', 'Science', 'English', 'Social Science', 'Kannada', 'Hindi', 'Sanskrit', 'Computer Science'],
+  high: ['Maths', 'Physics', 'Chemistry', 'Biology', 'Accountancy', 'Business Studies', 'Economics', 'Statistics', 'Computer Science', 'English']
+};
+const AREAS = 'Banashankari, Banaswadi, Bannerghatta Road, Basavanagudi, Basaveshwaranagar, Bellandur, BTM Layout, Domlur, Electronic City, Frazer Town, Girinagar, Hebbal, HSR Layout, Indiranagar, Jayanagar, JP Nagar, Kanakapura Road, Kengeri, Koramangala, KR Puram, Kumaraswamy Layout, Mahalakshmi Layout, Malleshwaram, Marathahalli, Mysore Road, Nagarbhavi, Padmanabhanagar, Peenya, Rajajinagar, Rajarajeshwari Nagar, RT Nagar, Sadashivanagar, Sahakar Nagar, Sarjapur Road, Uttarahalli, Vijayanagar, Vidyaranyapura, Whitefield, Yelahanka, Yeshwanthpur'.split(', ');
+const TIMES = [['10:00', '10 am'], ['12:00', '12 noon'], ['15:00', '3 pm'], ['17:00', '5 pm'], ['18:00', '6 pm'], ['19:00', '7 pm']];
+
+/* ---- What was typed. Kept in this tab only, so a refresh loses nothing. It goes when the tab is closed or the form is sent. ---- */
+const EMPTY = () => ({ studentName: '', className: '', curriculum: '', subjects: [], area: '', day: '', time: '', parentName: '', phone: '', email: '', message: '' });
+const KEY = 'sattva-demo';
+let a = EMPTY(), seen = 0, finished = false;
+try {
+  const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'), e = EMPTY();
+  if (s && s.a) { for (const k in e) if (Array.isArray(e[k]) ? Array.isArray(s.a[k]) : typeof s.a[k] === 'string') e[k] = s.a[k]; a = e; seen = Number(s.seen) || 0; if (a.day && a.day < ymd(new Date())) a.day = a.time = ''; }
+} catch (e) {}
+const keep = () => { if (!finished) try { sessionStorage.setItem(KEY, JSON.stringify({ a, seen })); } catch (e) {} };
+const forget = () => { try { sessionStorage.removeItem(KEY); } catch (e) {} };
+const kid = () => { const n = a.studentName.trim().split(/\s+/)[0]; return n ? cap(n.slice(0, 18)) : 'your child'; };
+const senior = v => /1[12]$/.test(v);
+
+/* ---- Checks: each gives a message, or nothing when it is right ---- */
+const wrong = {
+  studentName: () => a.studentName.trim().length < 2 && 'Please type the student\'s name.',
+  className: () => !a.className && 'Please choose a class.',
+  curriculum: () => !a.curriculum && 'Please choose a board. "Other" is fine too.',
+  subjects: () => !a.subjects.length ? 'Please choose at least one subject.' : a.subjects.join(', ').length > 150 && 'That is a long list. Please remove one or two.',
+  area: () => !a.area.trim() && 'Please type your area.',
+  day: () => a.day && !a.time ? 'Please choose a time too.' : a.time && !a.day ? 'Please choose a day too.' : a.day && new Date(`${a.day}T${a.time}`) < new Date() && 'That time has passed. Please choose a later one.',
+  parentName: () => a.parentName.trim().length < 2 && 'Please type your name.',
+  phone: () => {
+    const v = a.phone.trim(), d = digits(v);
+    if (!d) return 'Please type your phone number.';
+    if (v[0] === '+') return (d.length < 8 || d.length > 15) && 'Please check the number after the +.';
+    if (d.length < 10) return `${10 - d.length} more digit${d.length === 9 ? '' : 's'} needed.`;
+    return !/^[6-9]\d{9}$/.test(d) && 'Indian mobile numbers start with 6, 7, 8 or 9. Please check it.';
+  },
+  email: () => a.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a.email.trim()) && 'Please check the email, or leave it empty.'
+};
+
+/* ---- Pieces ---- */
+let n = 0;
+function box(key, label, o = {}) {
+  const id = 'dw' + (++n), err = el('p', { className: 'dw-err', id: id + 'e' });
+  const input = el(o.area ? 'textarea' : 'input', { className: 'dw-in', id, value: a[key], placeholder: o.hint || '', maxLength: o.max || 80, autocomplete: o.auto || 'off', enterkeyhint: o.area ? 'enter' : 'next', 'aria-describedby': id + 'e' });
+  if (!o.area) input.type = o.type || 'text';
+  if (o.mode) input.inputMode = o.mode;
+  if (o.caps) input.autocapitalize = o.caps;
+  if (label && !label.includes('<')) input.setAttribute('aria-label', label);
+  input.dataset.key = key;
+  const front = () => { if (o.front) input.previousSibling.hidden = input.value.trim()[0] === '+'; }; // a number from another country has its own code
+  const tell = force => { const w = wrong[key] && wrong[key](); if (!w || force) show(input, err, w); if (!w && o.good && input.value.trim()) { err.textContent = o.good; err.classList.add('ok'); } };
+  input.addEventListener('input', () => {
+    if (o.shape) shape(input, o.shape);
+    front(); a[key] = input.value; keep(); tell(o.live && !!input.value);
+    if (o.live && digits(input.value).length < 10 && input.value.trim()[0] !== '+') { input.classList.remove('bad'); err.classList.add('soft'); }
+    nextText();
+  });
+  input.addEventListener('blur', () => { if (input.value.trim()) tell(true); });
+  const f = el('div', { className: 'dw-f' }, o.title && el('label', { htmlFor: id, html: o.title }), o.front ? el('div', { className: 'dw-tel' }, el('span', { textContent: o.front, 'aria-hidden': 'true' }), input) : input, err);
+  front(); return f;
+}
+function show(input, err, text) { err.classList.remove('ok', 'soft'); err.textContent = text || ''; input.classList.toggle('bad', !!text); text ? input.setAttribute('aria-invalid', 'true') : input.removeAttribute('aria-invalid'); }
+function shape(input, f) { // puts the space in while typing, and keeps the cursor where it was
+  const before = digits(input.value.slice(0, input.selectionStart)).length, end = input.selectionStart === input.value.length, v = f(input.value);
+  if (v === input.value) return;
+  input.value = v; let i = 0, k = 0;
+  while (k < before && i < v.length) { if (/\d/.test(v[i])) k++; i++; }
+  if (end) i = v.length;
+  try { input.setSelectionRange(i, i); } catch (e) {}
+}
+const phoneShape = v => {
+  v = v.trimStart(); let d = digits(v);
+  if (v[0] === '+' && !d.startsWith('91')) return '+' + d.slice(0, 15);
+  if (v[0] === '+' && d.length < 3) return '+' + d;
+  if ((v[0] === '+' || d.length > 10) && d.startsWith('91')) d = d.slice(2);
+  if (d.length > 10 && d[0] === '0') d = d.slice(1);
+  d = d.slice(0, 10); return d.length > 5 ? d.slice(0, 5) + ' ' + d.slice(5) : d;
+};
+const errLine = () => el('p', { className: 'dw-err', role: 'alert' });
+const clearErr = () => { const e = shown && shown.querySelector('.dw-err[role=alert]'); if (e) e.textContent = ''; };
+const press = (g, v) => g.querySelectorAll('[data-v]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+let moveOn = 0;
+const auto = () => { clearTimeout(moveOn); moveOn = setTimeout(forward, 380); }; // the next question comes by itself
+function pick(key, list, cls, after) {
+  const g = el('div', { className: cls === 'dw-card' ? 'dw-cards' : 'dw-chips', role: 'group' }, ...list.map(([v, text, small]) => el('button', { type: 'button', className: cls, 'data-v': v }, el('span', {}, text, small && el('small', { textContent: small })))));
+  press(g, a[key]);
+  g.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; a[key] = b.dataset.v; press(g, a[key]); keep(); clearErr(); nextText(); after(); });
+  return g;
+}
+function finder(input, source, choose) { // a searchable list under a box
+  const opts = el('div', { className: 'dw-opts', hidden: true, role: 'listbox', id: 'dwl' + (++n) });
+  let hi = -1, rows = [];
+  input.setAttribute('role', 'combobox'); input.setAttribute('aria-controls', opts.id); input.setAttribute('aria-expanded', 'false');
+  const close = () => { opts.hidden = true; hi = -1; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  const mark = () => rows.forEach((b, i) => { b.classList.toggle('hi', i === hi); b.setAttribute('aria-selected', String(i === hi)); if (i === hi) input.setAttribute('aria-activedescendant', b.id); });
+  input.addEventListener('input', () => {
+    const q = input.value.trim(); hi = -1;
+    rows = (q ? source(q) : []).slice(0, 5).map(({ v, add }, i) => el('button', { type: 'button', role: 'option', id: `${opts.id}-${i}`, tabIndex: -1, 'data-v': v }, ...(add ? ['Add ', el('b', { textContent: v })] : [v])));
+    opts.replaceChildren(...rows);
+    if (rows.length) { opts.hidden = false; input.setAttribute('aria-expanded', 'true'); } else close();
+  });
+  input.addEventListener('keydown', e => {
+    if (opts.hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length; mark(); }
+    else if (e.key === 'Escape') close();
+    else if (e.key === 'Enter' && hi >= 0) { e.preventDefault(); e.stopPropagation(); choose(rows[hi].dataset.v); close(); }
+  });
+  opts.addEventListener('pointerdown', e => e.preventDefault());
+  opts.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) { choose(b.dataset.v); close(); } });
+  input.addEventListener('blur', close);
+  return opts;
+}
+const starts = (list, q) => { q = q.toLowerCase(); return [...list.filter(x => x.toLowerCase().startsWith(q)), ...list.filter(x => !x.toLowerCase().startsWith(q) && x.toLowerCase().includes(q))]; };
+
+/* ---- The questions ---- */
+const HUES = ['a', 'b', 'c', 'd'], TALL = [46, 54, 42, 50, 56, 44, 52, 47, 55];
+const when = () => a.day && a.time ? new Date(`${a.day}T${a.time}`).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }) : '';
+const STEPS = [
+  { key: 'studentName', name: 'Student', must: ['studentName'], q: () => 'Who is the demo class for?', why: () => 'The student\'s name.', show: () => named(a.studentName), body: () => [box('studentName', 'Student\'s name', { hint: 'Student\'s name', caps: 'words' })] },
+  { key: 'className', name: 'Class', must: ['className'], q: () => `Which class is ${kid()} in?`, why: () => 'Choose the book with the right class.', show: () => a.className, body: () => {
+    const g = el('div', { role: 'group' }), other = el('button', { type: 'button', className: 'dw-chip', textContent: 'Another class', 'data-v': 'Other' });
+    [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]].forEach((r, k) => g.append(el('div', { className: 'dw-row' }, ...r.map((c, i) => el('button', { type: 'button', className: 'dw-cls ' + HUES[(i + k) % 4], textContent: c, 'data-v': 'Class ' + c, 'aria-label': 'Class ' + c, style: `height:${[66, 76, 62, 72, 68, 78][(i + k * 2) % 6]}px` })))));
+    g.append(other); press(g, a.className);
+    g.addEventListener('click', e => {
+      const b = e.target.closest('[data-v]'); if (!b) return;
+      const swap = senior(a.className) !== senior(b.dataset.v); a.className = b.dataset.v;
+      if (swap) { const fit = SUBJECTS[senior(a.className) ? 'high' : 'low'], known = [...SUBJECTS.low, ...SUBJECTS.high]; a.subjects = a.subjects.filter(s => fit.includes(s) || !known.includes(s)); }
+      press(g, a.className); keep(); clearErr(); auto();
+    });
+    return [g, errLine()];
+  } },
+  { key: 'curriculum', name: 'Board', must: ['curriculum'], q: () => 'Which board does the school follow?', why: () => 'So the tutor brings the right lesson.', show: () => a.curriculum, body: () => [pick('curriculum', [['CBSE', 'CBSE', 'Central board'], ['ICSE', 'ICSE', 'ICSE and ISC'], ['State Board', 'State Board', 'Karnataka or another state'], ['Other', 'Other', 'Something else, or not sure']], 'dw-card', auto), errLine()] },
+  { key: 'subjects', name: 'Subjects', must: ['subjects'], q: () => `What does ${kid()} need help with?`, why: () => 'Choose as many subjects as you like.', show: () => a.subjects.join(', '), body: () => {
+    const list = SUBJECTS[senior(a.className) ? 'high' : 'low'], all = [...new Set([...SUBJECTS.low, ...SUBJECTS.high])], holder = el('div', { className: 'dw-chips', role: 'group' });
+    const draw = () => holder.replaceChildren(...[...list, ...a.subjects.filter(s => !list.includes(s))].map(v => el('button', { type: 'button', className: 'dw-chip', textContent: v, 'data-v': v, 'aria-pressed': String(a.subjects.includes(v)) })));
+    holder.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; const v = b.dataset.v, on = !a.subjects.includes(v); a.subjects = on ? [...a.subjects, v] : a.subjects.filter(x => x !== v); b.setAttribute('aria-pressed', String(on)); keep(); clearErr(); });
+    const input = el('input', { className: 'dw-in', id: 'dwFind', type: 'text', placeholder: 'Search, or type another subject', maxLength: 40, autocomplete: 'off', enterkeyhint: 'done', 'aria-label': 'Search or type a subject' });
+    const add = v => { v = v.trim(); if (!v) return; const same = [...all, ...a.subjects].find(s => s.toLowerCase() === v.toLowerCase()) || cap(v); if (!a.subjects.includes(same)) a.subjects = [...a.subjects, same]; input.value = ''; keep(); draw(); clearErr(); };
+    const opts = finder(input, q => { const f = starts(all.filter(s => !a.subjects.includes(s)), q).slice(0, 4).map(v => ({ v })); return f.some(x => x.v.toLowerCase() === q.toLowerCase()) ? f : [...f, { v: cap(q), add: true }]; }, add);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); e.stopPropagation(); add(input.value); input.dispatchEvent(new Event('input')); } });
+    input.leave = () => add(input.value); draw();
+    return [el('div', { className: 'dw-f' }, input, opts), holder, errLine()];
+  } },
+  { key: 'area', name: 'Area', must: ['area'], q: () => 'Which area of Bengaluru do you live in?', why: () => 'The demo class is at your home.', show: () => a.area.trim(), body: () => {
+    const f = box('area', 'Your area', { hint: 'e.g. Koramangala', caps: 'words' }), input = f.querySelector('input');
+    input.after(finder(input, q => starts(AREAS, q).filter(v => v.toLowerCase() !== q.toLowerCase()).map(v => ({ v })), v => { input.value = v; input.dispatchEvent(new Event('input')); input.focus(); })); return [f];
+  } },
+  { key: 'day', name: 'Day', must: ['day'], opt: true, has: () => a.day || a.time, q: () => 'When should the demo class be?', why: () => 'Choose a day and a time. We will call you to confirm it.', show: when, body: () => {
+    const days = [1, 2, 3, 4, 5, 6, 7].map(i => { const d = inDays(i); return [ymd(d), i === 1 ? 'Tomorrow' : d.toLocaleDateString('en-IN', { weekday: 'short' }), d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })]; });
+    const own = el('input', { className: 'dw-in', type: 'date', id: 'dwOwn', min: ymd(new Date()), max: ymd(inDays(180)), value: a.day && !days.some(d => d[0] === a.day) ? a.day : '' });
+    const both = () => { if (a.day && a.time && !wrong.day()) auto(); }, dg = pick('day', days, 'dw-chip dw-day', () => { own.value = ''; both(); }), tg = pick('time', TIMES, 'dw-chip', both);
+    own.addEventListener('input', () => { a.day = /^20\d\d-/.test(own.value) ? own.value : ''; press(dg, a.day); keep(); clearErr(); nextText(); });
+    return [el('div', {}, el('span', { className: 'dw-lab', textContent: 'Day' }), dg), el('div', {}, el('label', { htmlFor: 'dwOwn', textContent: 'Or another date' }), own), el('div', {}, el('span', { className: 'dw-lab', textContent: 'Time' }), tg), errLine()];
+  } },
+  { key: 'parentName', name: 'Parent', must: ['parentName'], q: () => 'And what is your name?', why: () => `The parent or guardian of ${kid()}.`, show: () => named(a.parentName), body: () => [box('parentName', 'Your name', { hint: 'Your full name', caps: 'words', auto: 'name' })] },
+  { key: 'phone', name: 'Phone', must: ['phone'], q: () => 'Which number should we call?', why: () => 'Our team calls you within 24 hours to confirm.', show: () => a.phone.trim(), body: () => [box('phone', 'Your phone number', { hint: '98765 43210', max: 20, type: 'tel', mode: 'tel', auto: 'tel', front: '+91', shape: phoneShape, live: true, good: 'Looks right.' })] },
+  { key: 'message', name: 'Notes', must: ['email'], opt: true, has: () => a.message.trim() || a.email.trim(), q: () => 'Anything else we should know?', why: () => 'Skip this if there is nothing to add.', show: () => [a.message.trim(), a.email.trim()].filter(Boolean).join('\n'), body: () => [box('message', '', { title: 'Your note', hint: 'e.g. weak in algebra, exams in March', max: 900, area: true, caps: 'sentences' }), box('email', '', { title: 'Email', hint: 'name@example.com', max: 120, type: 'email', mode: 'email', auto: 'email', caps: 'none' })] }
+];
+const LAST = STEPS.length, ok = s => s.must.every(k => !wrong[k]()), firstBad = () => STEPS.findIndex(s => !ok(s)), done = i => i < seen && ok(STEPS[i]);
+
+/* ---- The shelf and the numbers ---- */
+let at = 0, editing = false, shown = null, was = new Set();
+STEPS.forEach((s, i) => { const b = el('button', { type: 'button', className: 'dw-bk ' + HUES[i % 4], style: `height:${TALL[i]}px;--n:${i}`, title: s.name }); b.onclick = () => { editing = seen >= LAST; go(i); }; $('dwShelf').append(b); });
+function drawShelf() {
+  const on = STEPS.map((_, i) => done(i)), pct = finished ? 100 : Math.round(on.filter(Boolean).length / LAST * 100);
+  [...$('dwShelf').children].forEach((b, i) => {
+    b.classList.toggle('new', on[i] && !was.has(i)); b.classList.toggle('done', on[i]); b.classList.toggle('now', i === at && !finished); b.disabled = finished || !on[i];
+    b.setAttribute('aria-label', `${STEPS[i].name}${on[i] ? ', done. Press to change it' : i === at ? ', this step' : ', not reached yet'}`); on[i] ? was.add(i) : was.delete(i);
+  });
+  $('dwWhere').textContent = finished ? 'Request sent' : at === LAST ? 'Check and send' : `Step ${at + 1} of ${LAST}`; $('dwPct').textContent = pct + '%'; $('dwFill').style.width = pct + '%';
+}
+function nextText() {
+  const s = STEPS[at]; $('demoSubmitBtn').textContent = at === LAST ? 'Request Free Demo →' : editing ? 'Save and go back' : s.opt && !s.has() ? 'Skip →' : 'Continue →';
+}
+
+/* ---- Screens ---- */
+function screen() {
+  const head = (tag, opt, q, why) => [el('span', { className: 'dw-tag' + (opt ? ' opt' : ''), textContent: tag }), el('h3', { className: 'dw-q', textContent: q }), el('p', { className: 'dw-why', textContent: why })];
+  if (finished) return el('div', { className: 'dw-step', tabIndex: -1 }, ...head('Sent', true, 'Thank you! We have your request.', `We will call you${a.phone ? ' on ' + a.phone : ''} within 24 hours to confirm the free demo${a.studentName ? ' for ' + kid() : ''}.`));
+  if (at === LAST) {
+    const tick = el('input', { type: 'checkbox', id: 'consentCheck' }), lab = el('label', { className: 'dw-agree', htmlFor: 'consentCheck' }, tick, el('span', { html: 'I agree to Sattva Jnana collecting and using these details to contact me about this demo request, as described in the <a href="https://sattvajnana.in/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a>.' }));
+    tick.onchange = () => { lab.classList.remove('bad'); clearErr(); };
+    return el('div', { className: 'dw-step', tabIndex: -1 }, ...head('Last step', false, 'Is everything right?', 'Press a line to change it. Nothing is sent until you press the button.'),
+      el('div', { className: 'dw-check' }, ...STEPS.map((s, i) => el('button', { type: 'button', 'aria-label': `Change ${s.name}: ${s.show() || 'not given'}`, onclick: () => { editing = true; go(i); } }, el('span', { textContent: s.name }), el('b', { textContent: s.show() || '—' }), el('i', { textContent: 'Change' })))), lab, errLine());
+  }
+  const s = STEPS[at]; return el('div', { className: 'dw-step', tabIndex: -1 }, ...head(s.opt ? 'Optional' : 'Needed', s.opt, s.q(), s.why()), el('div', { className: 'dw-fields' }, ...s.body()));
+}
+function draw(step, dir) {
+  clearTimeout(moveOn); at = step; const old = shown, stage = $('dwStage'); stage.querySelectorAll('.leaving').forEach(x => x.remove());
+  shown = screen(); stage.append(shown); drawShelf(); nextText(); $('dwBack').hidden = at === 0 || finished; $('dwNav').hidden = finished;
+  if (!old) return;
+  if (calm || !old.animate) old.remove();
+  else {
+    const o = { duration: 360, easing: 'cubic-bezier(.22,1,.36,1)' }; old.classList.add('leaving'); old.inert = true;
+    old.animate([{ transform: 'none', opacity: 1 }, { transform: `translateX(${-dir * 70}%)`, opacity: 0 }], o).onfinish = () => old.remove();
+    shown.animate([{ transform: `translateX(${dir * 70}%)`, opacity: 0 }, { transform: 'none', opacity: 1 }], o);
+  }
+  const f = at < LAST && !finished && !['subjects', 'day'].includes(STEPS[at].key) && shown.querySelector('.dw-in');
+  f && (!STEPS[at].opt || matchMedia('(pointer:fine)').matches) ? f.focus({ preventScroll: true }) : shown.focus({ preventScroll: true });
+  // Keep the top of the form in view, below the website's menu.
+  const top = $('demoForm').getBoundingClientRect().top; if (top < 90 || top > innerHeight * .5) scrollTo({ top: scrollY + top - 100, behavior: calm ? 'instant' : 'smooth' });
+}
+/* The phone's Back button goes one question back too. */
+function go(step, replace) {
+  if (step === at) return; const dir = step > at ? 1 : -1, d = (history.state && history.state.demo ? history.state.d : 0) + (replace ? 0 : 1);
+  history[replace ? 'replaceState' : 'pushState']({ demo: 1, at: step, d }, ''); draw(step, dir);
+}
+addEventListener('popstate', e => { if (finished || !e.state || !e.state.demo) return; const to = Math.min(e.state.at, seen, LAST); if (to === at) return; if (to === LAST) editing = false; draw(to, to > at ? 1 : -1); });
+const shake = () => { if (!calm && shown.animate) shown.animate([{ transform: 'none' }, { transform: 'translateX(-7px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], 220); };
+function forward() {
+  clearTimeout(moveOn); if (finished) return; if (at === LAST) return send();
+  const extra = shown.querySelector('#dwFind'); if (extra) extra.leave();
+  const bad = STEPS[at].must.find(k => wrong[k]());
+  if (bad) {
+    const text = wrong[bad](), input = shown.querySelector(`[data-key="${bad}"]`);
+    if (input) { show(input, $(input.id + 'e'), text); input.focus(); } else shown.querySelector('.dw-err[role=alert]').textContent = text;
+    return shake();
+  }
+  seen = Math.max(seen, at + 1); keep(); const b = firstBad();
+  if (editing && b < 0) { editing = false; return go(LAST); }
+  go(editing ? b : at + 1);
+}
+$('demoForm').addEventListener('submit', e => { e.preventDefault(); forward(); });
+$('dwBack').addEventListener('click', () => { clearTimeout(moveOn); if (editing && firstBad() < 0) { editing = false; return go(LAST); } history.state && history.state.demo && history.state.d > 0 ? history.back() : go(at - 1, true); });
+
+/* ---- Sending ---- */
+const band = c => { const k = Number(digits(c)); return !k ? 'Other' : k <= 5 ? 'Grades 1–5' : k <= 8 ? 'Grades 6–8' : k <= 10 ? 'Grades 9–10' : 'Grades 11–12'; }; // the portal's own choices
+const lead = () => ({
+  parentName: named(a.parentName), studentName: named(a.studentName), phone: a.phone.trim(), email: a.email.trim(), grade: band(a.className), curriculum: a.curriculum,
+  subjects: a.subjects.join(', '), area: a.area.trim(), preferredDate: a.day && a.time ? `${a.day}T${a.time}` : '', message: [a.className !== 'Other' && a.className, a.message.trim()].filter(Boolean).join('. ').slice(0, 1000)
+});
+let tools = null, db = null, sending = false;
+const load = () => tools || (tools = Promise.all([import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js'), import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-lite.js')]).catch(e => { tools = null; throw e; }));
+async function send() {
+  if (sending) return; const line = shown.querySelector('.dw-err[role=alert]'), b = firstBad(); line.textContent = '';
+  if (b >= 0) { editing = true; return go(b); }
+  if (!$('consentCheck').checked) { line.textContent = 'Please tick the box so that we may call you.'; shown.querySelector('.dw-agree').classList.add('bad'); $('consentCheck').focus(); return shake(); }
+  sending = true; const btn = $('demoSubmitBtn'); btn.disabled = $('dwBack').disabled = true; btn.textContent = 'Submitting...'; shown.inert = true;
+  try {
+    const [app, fs] = await load();
+    db = db || fs.getFirestore(app.initializeApp({ apiKey: 'AIzaSyAAMFHT4Em8PycXY87tsYDmysHkRSnHYoM', authDomain: 'harshiee-s.firebaseapp.com', projectId: 'harshiee-s', storageBucket: 'harshiee-s.firebasestorage.app', messagingSenderId: '521295456468', appId: '1:521295456468:web:3b035f0b9f1c3b5cbbb341' }));
+    await fs.addDoc(fs.collection(db, 'webLeads'), { ...lead(), createdAt: fs.serverTimestamp() });
+    finished = true; forget(); draw(LAST, 1); $('dwShelf').classList.add('hop');
+  } catch (err) {
+    console.error('Demo request failed:', err); shown.inert = false;
+    line.textContent = navigator.onLine ? 'Something went wrong while sending your request. Your answers are still here. Please try again, or email us at info@sattvajnana.in.' : 'You are offline. Your answers are still here. Please connect to the internet and try again.';
+  }
+  sending = false; btn.disabled = $('dwBack').disabled = false; if (!finished) nextText();
+}
+
+/* ---- Start: at the first question, or where a refreshed page was ---- */
+{ const b = firstBad(), start = Math.min(seen, b < 0 ? LAST : b, LAST), s = history.state; const to = s && s.demo && s.at <= seen ? Math.min(s.at, LAST) : start; history.replaceState({ demo: 1, at: to, d: s && s.demo ? s.d : 0 }, ''); draw(to, 1); }
+setTimeout(() => load().catch(() => {}), 3000); // fetched in the background, so the page opens quickly
+</script>
 </body>
 </html>
